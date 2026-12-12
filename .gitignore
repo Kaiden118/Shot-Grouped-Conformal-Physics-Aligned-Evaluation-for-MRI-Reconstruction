@@ -19,3 +19,5 @@ __pycache__/
 *secret*
 *token*
 *.env
+*.sh
+*.sbatch
