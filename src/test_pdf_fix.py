@@ -1,5 +1,6 @@
 import json, h5py, numpy as np, torch
-from exp_plan_a_core import fft2c_t, ifft2c_t, cg_sense_gpu, fista_tv_mc_gpu, rss_from_kspace_np, center_crop, compute_ssim, make_mask_and_interleaved_shots
+from exp_plan_a_core import fft2c_t, ifft2c_t, cg_sense_gpu, fista_tv_mc_gpu, center_crop, compute_ssim, make_mask_and_interleaved_shots
+from run_mc_baseline import rss_from_kspace_np
 
 def espirit_crop(k_meas, acs_1d, crop_thr):
     dev = torch.device("cuda")

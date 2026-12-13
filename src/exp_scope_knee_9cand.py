@@ -128,10 +128,14 @@ def evaluate_split(
                 row[f"{mtag}_cand"] = t1; row[f"{mtag}_ssim"] = cand_ssim[t1]; row[f"{mtag}_psnr"] = cand_psnr[t1]
                 row[f"{mtag}_roi_ssim"] = cand_roi_ssim[t1]; row[f"{mtag}_regret"] = cand_ssim[ob] - cand_ssim[t1]; row[f"{mtag}_s1"] = sd[t1]
                 with torch.no_grad():
-                    dk = cand_kfull[t1] - cand_kfull[t2]
-                    dtot = float(torch.sum(torch.abs(dk) ** 2).item()) + 1e-12
-                    dobs = float(torch.sum((mask_t * (w_mid ** 2))[None] * (torch.abs(dk) ** 2)).item())
-                    row[f"{mtag}_unobs"] = max(0.0, 1.0 - dobs / dtot)
+                    t2_diff = next((c for c in rk[1:] if float(torch.sum(torch.abs(cand_kfull[t1] - cand_kfull[c]) ** 2).item()) > 1e-6), None)
+                    if t2_diff is None:
+                        row[f"{mtag}_unobs"] = 0.0
+                    else:
+                        dk = cand_kfull[t1] - cand_kfull[t2_diff]
+                        dtot = float(torch.sum(torch.abs(dk) ** 2).item()) + 1e-12
+                        dobs = float(torch.sum((mask_t * (w_mid ** 2))[None] * (torch.abs(dk) ** 2)).item())
+                        row[f"{mtag}_unobs"] = max(0.0, 1.0 - dobs / dtot)
             rows.append(row)
         if (v_idx + 1) % 5 == 0 or (v_idx + 1) == len(vol_ids):
             print(f"[{split_name}] 已完成 {v_idx + 1}/{len(vol_ids)}", flush=True)

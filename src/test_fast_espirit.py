@@ -1,6 +1,7 @@
 import json, time
 import h5py, numpy as np, sigpy as sp, sigpy.mri as mr, torch
-from exp_plan_a_core import make_mask_and_interleaved_shots, cg_sense_gpu, fista_tv_mc_gpu, rss_from_kspace_np, center_crop, compute_ssim
+from exp_plan_a_core import make_mask_and_interleaved_shots, cg_sense_gpu, fista_tv_mc_gpu, center_crop, compute_ssim
+from run_mc_baseline import rss_from_kspace_np
 
 splits = json.load(open("data/splits_mc.json"))
 fid = splits["test"][0]

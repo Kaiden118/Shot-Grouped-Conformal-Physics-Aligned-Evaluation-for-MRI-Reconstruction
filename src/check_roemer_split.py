@@ -27,8 +27,7 @@ for fid in ["file1000052", "file1000201"]:
         seq = str(hf.attrs.get("acquisition", ""))
     _, h, w = full_k.shape
     mask, acs_1d, _ = make_mask_and_interleaved_shots((h, w), 4.0, "random", 4, seed=42)
-    mps_np = compute_espirit_mps(full_k, acs_1d)
-    mps_t = torch.from_numpy(mps_np).cuda()
+    mps_t = compute_espirit_mps(full_k, acs_1d, torch.device("cuda" if torch.cuda.is_available() else "cpu"))
     gt_sense = center_crop(torch.abs(torch.sum(torch.conj(mps_t) * ifft2c_t(torch.from_numpy(full_k).cuda()), dim=0)).cpu().numpy(), (320, 320))
 
     k_in = torch.from_numpy(full_k * mask[None]).cuda()

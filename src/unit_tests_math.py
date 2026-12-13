@@ -54,8 +54,8 @@ idx_obs = [0, 2, 4, 6]
 A_sub = A[idx_obs, :]
 s_vals = np.linalg.svd(A_sub, compute_uv=False)
 _, _, Vh = np.linalg.svd(A_sub)
-v_weak = Vh[-1]  # 最弱编码方向
-err_near = 0.10 * Vh[0]
+v_weak = Vh[-1].conj()  # 最弱编码右奇异方向 (A = U diag(s) Vh)
+err_near = 0.10 * Vh[0].conj()
 err_far = 1.00 * v_weak
 obs_r = (np.linalg.norm(A_sub@(err_far-err_near))**2)/(np.linalg.norm(err_far-err_near)**2)
 print(f"[Test c | C10 病态界]  欠采样子算子满秩(cond={np.linalg.cond(A_sub):.1f}), 弱奇异值={s_vals[-1]:.4f}: "
