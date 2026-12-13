@@ -164,7 +164,20 @@ def eval_m4raw_case(
 
     sc_rand = {c: 0.0 for c in CANDIDATES_9}
     sc_unalign = {c: 0.0 for c in CANDIDATES_9}
+    sc_ev_med = {c: [] for c in CANDIDATES_9}
     sc_ours = {c: 0.0 for c in CANDIDATES_9}
+    ev_pose_fdc = {}
+    acs_ct = torch.as_tensor(np.where(acs_1d)[0], device=device, dtype=torch.long)
+    for c in CANDIDATES_9:
+        with torch.no_grad():
+            kf = cand_kfull[c]
+            al_e = float(torch.sum(torch.abs((kf - kt)[:, :, acs_ct]) ** 2).item())
+            for g, gc in enumerate(shot_folds):
+                if len(gc) == 0: continue
+                ct = torch.as_tensor(gc, device=device, dtype=torch.long)
+                rg = torch.exp(-1j * 2.0 * np.pi * shared_shifts.get(g, 0.0) * fe_t).to(torch.complex64)[None, :, None]
+                al_e += float(torch.sum(torch.abs(kf[:, :, ct] * rg - kt[:, :, ct]) ** 2).item())
+            ev_pose_fdc[c] = min(full_dc[c], al_e / norm_k)
 
     tot_r = 1e-12
     for fc in rand_folds:
@@ -195,9 +208,12 @@ def eval_m4raw_case(
         for c in CANDIDATES_9:
             with torch.no_grad():
                 kp = run_cand_9(c, ktr, mtr, mps_t, acs_1d, shot_ids, modl, unet, varnet, cvc)[1][:, :, ct]
-                sc_unalign[c] += float(torch.sum(torch.abs(kp - yv) ** 2).item())
+                e_raw = float(torch.sum(torch.abs(kp - yv) ** 2).item())
+                sc_unalign[c] += e_raw
+                sc_ev_med[c].append(e_raw / (float(torch.sum(torch.abs(yv) ** 2).item()) + 1e-12))
                 sc_ours[c] += float(torch.sum((wm[None] ** 2) * (torch.abs(kp * rg - yv) ** 2)).item())
 
+    ev_med_shot = {c: float(np.median(sc_ev_med[c])) if sc_ev_med[c] else 1e9 for c in CANDIDATES_9}
     for c in CANDIDATES_9:
         sc_rand[c] /= tot_r
         sc_unalign[c] /= tot_s_raw
@@ -209,9 +225,9 @@ def eval_m4raw_case(
         out[f"{fix_t}_ssim"] = cand_ssim[fix_c]
         out[f"{fix_t}_regret"] = cand_ssim[ob] - cand_ssim[fix_c]
 
-    for mtag, sd in [("fulldc", full_dc), ("rand", sc_rand), ("unalign", sc_unalign), ("ours", sc_ours)]:
+    for mtag, sd in [("fulldc", full_dc), ("ev_pose_fdc", ev_pose_fdc), ("rand", sc_rand), ("unalign", sc_unalign), ("ev_med", ev_med_shot), ("ours", sc_ours)]:
         rk = sorted(CANDIDATES_9, key=lambda c: sd[c])
-        t1, t2 = rk[0], rk[1]
+        t1 = rk[0]
         out[f"{mtag}_cand"] = t1
         out[f"{mtag}_ssim"] = cand_ssim[t1]
         out[f"{mtag}_psnr"] = cand_psnr[t1]
@@ -219,10 +235,14 @@ def eval_m4raw_case(
         out[f"{mtag}_s1"] = sd[t1]
         if mtag == "ours":
             with torch.no_grad():
-                dk = cand_kfull[t1] - cand_kfull[t2]
-                dtot = float(torch.sum(torch.abs(dk) ** 2).item()) + 1e-12
-                dobs = float(torch.sum((mt * (w_mid ** 2))[None] * (torch.abs(dk) ** 2)).item())
-                out["ours_unobs"] = max(0.0, 1.0 - dobs / dtot)
+                t2_diff = next((c for c in rk[1:] if float(torch.sum(torch.abs(cand_kfull[t1] - cand_kfull[c]) ** 2).item()) > 1e-6), None)
+                if t2_diff is None:
+                    out["ours_unobs"] = 0.0
+                else:
+                    dk = cand_kfull[t1] - cand_kfull[t2_diff]
+                    dtot = float(torch.sum(torch.abs(dk) ** 2).item()) + 1e-12
+                    dobs = float(torch.sum((mt * (w_mid ** 2))[None] * (torch.abs(dk) ** 2)).item())
+                    out["ours_unobs"] = max(0.0, 1.0 - dobs / dtot)
     return out
 
 
@@ -298,7 +318,7 @@ def main() -> None:
         print(f"\n--- {sub_name} (n={len(sub)}, Oracle={sub['oracle_ssim'].mean():.4f}, Oracle={sub['oracle_cand'].value_counts().to_dict()}) ---")
         for lbl, col in [("Always-VarNet(Knee)", "varnet"), ("Always-MoCo-VarNet", "moco_varnet"), ("Always-MoDL(Knee)", "modl"), ("Always-UNet(Knee)", "unet"),
                          ("Always-TV-Weak", "tv_weak"), ("Always-TV-Strong", "tv_strong"), ("Always-MoCo-Weak", "moco"), ("Always-MoCo-Strong", "moco_strong"),
-                         ("Full-DC", "fulldc"), ("Random-Holdout", "rand"), ("Unaligned-Shot", "unalign"), ("Ours", "ours")]:
+                         ("Full-DC", "fulldc"), ("EventMC-PoseFullDC", "ev_pose_fdc"), ("Random-Holdout", "rand"), ("Unaligned-Shot", "unalign"), ("EventMC-MedianShot", "ev_med"), ("Ours", "ours")]:
             extra = f" | 最常选={sub[f'{col}_cand'].value_counts().index[0]}" if f"{col}_cand" in sub else ""
             print(f"  {lbl:22s} | SSIM={sub[f'{col}_ssim'].mean():.4f} | Regret={sub[f'{col}_regret'].mean():.4f}{extra}")
 

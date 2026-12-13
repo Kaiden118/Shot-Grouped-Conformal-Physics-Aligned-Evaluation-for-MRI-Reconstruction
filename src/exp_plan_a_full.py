@@ -110,9 +110,11 @@ def estimate_shifts_tv_anchored(
     sids = sorted([int(s) for s in np.unique(shot_ids) if s >= 0])
     est = {s: 0.0 for s in sids}
 
+    n_coils = k_t.shape[0]
+    min_req = 0.040 if n_coils <= 6 else 0.015
     max_drop = 0.0
     for p_i in range(n_passes):
-        thr = 0.985 if p_i == 0 else 0.995
+        thr = (1.0 - min_req) if p_i == 0 else 0.995
         for sid in sids:
             cols = np.where((shot_ids == sid) & t1d & (~acs_1d))[0]
             if len(cols) == 0:
@@ -134,22 +136,26 @@ def estimate_shifts_tv_anchored(
                 est[sid] += float(shifts[bi].item())
                 k_corr[:, :, ct] *= ramps[bi][None, :, None]
 
-    # 若没有任何 shot 通过 1.5% k-space 误差降幅阈值，则判定静止无需修正
-    if max_drop < 0.015 or max((abs(v) for v in est.values()), default=0.0) < 0.2:
+    # 若没有任何 shot 通过误差降幅阈值，则判定静止无需修正
+    if max_drop < min_req or max((abs(v) for v in est.values()), default=0.0) < 0.2:
         return k_t.clone(), {s: 0.0 for s in sids}
 
-    # TV 0位锚定：只在对齐后的各个相对聚类候选间挑与 ACS 最一致的 0 位（不再拿模糊原图TV误关抖动校正）
+    # 真 ACS 0位锚定：直接重建纯 acs_1d 的 0 位低频参考，选使非 ACS 采样线与 ACS 外推最一致的聚类偏移 d
     non_cols = np.where(t1d & (~acs_1d))[0]
     ct_all = torch.as_tensor(non_cols, device=dev, dtype=torch.long)
+    m_acs = torch.zeros_like(mask_t)
+    m_acs[:, torch.as_tensor(np.where(acs_1d)[0], device=dev, dtype=torch.long)] = 1.0
+    x_acs = cg_sense_gpu(k_t * m_acs.unsqueeze(0), m_acs, mps, lamda=0.05, max_iter=12)
+    kpred_acs = fft2c_t(mps * x_acs.unsqueeze(0))[:, b0:b1, ct_all]
     cand_deltas = [0.0] + [-est[s] for s in sids]
-    best_d, best_tv = 0.0, 1e18
+    best_d, best_err = 0.0, 1e30
     for d in cand_deltas:
-        kc_d = k_corr.clone()
+        kc_sub = k_corr[:, b0:b1, ct_all]
         if abs(d) > 1e-3:
-            kc_d[:, :, ct_all] *= torch.exp(+1j * 2.0 * np.pi * d * fe)[None, :, None].to(torch.complex64)
-        tv_val = img_tv_norm(torch.abs(cg_sense_gpu(kc_d, mask_t, mps, lamda=0.05, max_iter=10)), h0, w0)
-        if tv_val < best_tv:
-            best_tv, best_d = tv_val, d
+            kc_sub = kc_sub * torch.exp(+1j * 2.0 * np.pi * d * fe[b0:b1])[None, :, None].to(torch.complex64)
+        err_acs = float(torch.sum(torch.abs(kc_sub - kpred_acs) ** 2).item())
+        if err_acs < best_err:
+            best_err, best_d = err_acs, d
 
     if abs(best_d) > 1e-3:
         k_corr[:, :, ct_all] *= torch.exp(+1j * 2.0 * np.pi * best_d * fe)[None, :, None].to(torch.complex64)
