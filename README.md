@@ -1,122 +1,86 @@
 # SCOPE-MRI
 
-**In-Scan Pose-Aligned Shot-Grouped Holdout Risk for Failure Ranking and Abstention in Accelerated Motion-Compensated MRI**
+**When Does Measurement-Domain Holdout Improve Quality Control for Motion-Corrupted MRI Reconstruction?**
 
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![PyTorch](https://img.shields.io/badge/PyTorch-CUDA-ee4c2c.svg)](https://pytorch.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-SCOPE-MRI is a ground-truth-free failure ranking and abstention framework for accelerated multi-coil Cartesian MRI reconstruction under potential subject motion. Instead of relying on full-data consistency (`Full-DC`), unaligned random k-space holdout, or naive shift-magnitude heuristics, SCOPE-MRI uses **in-scan shared-pose aligned, shot-grouped, mid-band SNR-weighted holdout residuals** to rank residual reconstruction failures of a deployed motion-compensated solver (`MoCo-VarNet`) without ground truth and calibrate risk-controlled abstention via volume-clustered Conformal Risk Control (CRC).
+SCOPE-MRI investigates ground-truth-free quality control (failure ranking and risk-controlled abstention) for deployed multi-coil Cartesian MRI reconstructors under motion. Rather than pitching k-space holdout as universally superior or claiming per-case solver selection, this repository systematically characterizes **when in-scan pose-aligned k-space holdout (`Shot-Holdout`) adds incremental value over a zero-holdout baseline (`GD`: image gradient entropy + single-pass native full-data consistency `Full-DC`), and when pose-model mismatch or forward-model alignment causes holdout to fail**.
 
 ---
 
-## Why Pivot From Heterogeneous Selection to Failure Ranking?
+## Key Empirical Findings (Zero-Overlap 249-Volume Knee + 0.3T M4Raw Cohort)
 
-In our 10-solver fastMRI multi-coil knee benchmark (`35` test volumes $\times$ `6` simulated regimes = `210` volume-regime observations, `src/exp_scope_knee_9cand.py`), adding strong deep learning baselines (`Official VarNet` and `MoCo-VarNet`) revealed a sharp negative result for per-case solver selection:
+Across `249` zero-overlap fastMRI knee volumes (`50` train / `15` val / `35` legacy diagnostic / `45` disjoint calibration [`15` standardization + `30` CRC threshold] / `54` dev-evaluation `test_unseen` / `50` frozen `blind_confirm` from `multicoil_train`) plus `65` `0.3T` M4Raw brain scans across `4` locally trained reconstructors (`Motion-VarNet`, `MoCo-VarNet`, `Official VarNet`, `MoCo-MoDL`):
 
-* **Single strong solver near-dominance:** Fixed `Always-MoCo-VarNet` achieves `SSIM = 0.7921` (`PSNR = 31.56 dB`, `ROI_SSIM = 0.8100`), leaving a 10-solver Oracle gap of only `+0.0092` (`Oracle = 0.8013`; 2-solver `{VarNet, MoCo-VarNet}` Oracle gap `+0.0091`, 95% CI `[+0.0060, +0.0128]`).
-* **Cross-architecture mis-selection:** Per-case selection drops to `SSIM = 0.7799` in the 10-solver pool (`-0.0122` vs `Always-MoCo-VarNet`, 95% CI `[-0.0186, -0.0062]`) and `0.7840` even in a 4-strong-solver pool (`-0.0081`), driven by cross-architecture forward-operator calibration bias (`VarNet` native `k_pred` vs ESPIRiT-reencoded `MoDL`/`TV`, which turns `MoCo-VarNet` failure correlation negative if forced through ESPIRiT re-encoding: `AURC 0.3817, Rho = -0.390` vs native `0.0914, +0.711`).
-* **Real deployment bottleneck:** Even with `MoCo-VarNet`, **`29.5%`** of scans under the 6 original regimes (and **`40.0%`** under mismatched 2D rotation / ACS motion) still fail (`SSIM < 0.75`). Reliably flagging those failure cases without ground truth—rather than switching among weaker solvers—is the actionable bottleneck.
-
----
-
-## Mathematical Failure Modes (`src/unit_tests_math.py`)
-
-We unit-test four measurement-domain failure mechanisms (`PYTHONPATH=src python src/unit_tests_math.py`):
-
-1. **Same-Shot Neighbor Leakage (Random Holdout):** Under shot-correlated perturbations, random line-level holdout leaks perturbed neighbors across folds (`0.805 < 1.012` mis-selection in random holdout vs `2.008 > 1.008` in shot-grouped holdout).
-2. **Unaligned Holdout Motion-Blur Bias:** Unaligned L2 holdout targets the motion-averaged blurry expectation ($E[e^{-iks}] = e^{-k^2\sigma^2/2}$; verified for $k=1..3$: theoretical `[0.8353, 0.4868, 0.1979]` vs Monte Carlo `[0.8339, 0.4837, 0.1951]`), penalizing sharp reconstructions (`2.67 > 1.33` unaligned vs `0.00 < 1.33` after pose alignment).
-3. **Free-Parameter Absorption Overfitting:** Per-candidate free pose optimization absorbs structural errors into spurious shifts (`0.0000` free-pose residual vs `1.5853` under locked shared pose).
-4. **Ill-Conditioned Subspace Identifiability Bound:** Even full-rank multi-coil sub-operators (`cond = 40.0`, weakest right singular value `0.0353`) yield smaller measurement residuals (`0.0353`) for large errors (`1.00` along `Vh[-1].conj()`) than for near-true solutions (`0.10` error along `Vh[0].conj()`, `0.1415` residual), motivating caution on weakly observed disagreement (`0.9789` unobservable fraction).
+1. **Incremental Value Is Solver- and Regime-Conditional (`Tri - GD` vs `GD`):**
+   * On pre-aligned iterative pipelines where native `Full-DC` treats corrected motion shifts as residuals (`MoCo-VarNet`), adding pose-aligned holdout (`Tri = (z_shot + z_grad + z_fdc)/3`) improves failure ranking over `GD` under 1D-matched motion (`ORIGINAL-6` `FailAURC`: `0.1164` vs `0.1363`, `-0.0200 [-0.0404, -0.0050]` on 54-vol dev; `0.1221` vs `0.1461`, **`-0.0240 [-0.0533, -0.0044]`** on 50-vol blind confirmation) and improves threshold-free official `RSS LossAURC` across `ALL-8` regimes (`0.3069` vs `0.3337` dev; `0.3158` vs `0.3411` blind).
+   * On native end-to-end `Motion-VarNet` (no test-time pose estimator), single-pass `GD` already captures most of the signal (`BLIND ALL-8`: `GD = 0.1052` vs `Tri = 0.1066`, `+0.0015 [-0.0122, +0.0149]`) at ~`6.6×` lower runtime (`0.111s` vs `0.735s/slice`).
+2. **Motion-Model Mismatch Causes Interaction Reversal (`ORIG-6` vs `MISMATCH-2`):**
+   * When 2D rotation or ACS corruption violates the 1D pose model (`MISMATCH-2`), 1D holdout produces high false-alarm residuals on well-reconstructed scans (`file1000108`, `SSIM = 0.8752`, `GD` pct `0.296` vs `Shot` pct `0.995`), degrading `Dual` and `Tri` relative to `GD` (`Motion-VarNet` `DEV Tri-GD = +0.0186 [+0.0055, +0.0363]`; `BLIND Dual-GD = +0.0478 [+0.0168, +0.0871]`).
+   * The regime-interaction $\Delta = (\text{Tri}-\text{GD})_{\text{MIS-2}} - (\text{Tri}-\text{GD})_{\text{ORIG-6}}$ replicates in direction across all 4 models in both cohorts (`DEV Motion-VarNet`: `+0.0293 [+0.0129, +0.0510]`; `BLIND MoCo-VarNet`: `+0.0271 [+0.0040, +0.0538]`; `BLIND MoCo-MoDL`: `+0.0496 [+0.0128, +0.0832]`), and survives removing static-fail `CORPDFS` volumes (`PASS46` / `PASS41`). Note: existing `MISMATCH-2` vs `ORIG-6` groups also differ in failure rate and ETL (`jitter_motion` `etl=1` shows `+0.0363` on `BLIND Motion-VarNet`); `src/exp_controlled_mechanism.py` provides single-factor controlled sweeps to isolate rotation, ACS motion, and ETL cleanly.
+3. **Whole-Shot Grouping vs Pose-Aligned Random Holdout (`Tri` vs `TriRand`):**
+   * While `Tri` slightly outperformed `TriRand` on `54`-vol dev (`MoCo-VarNet`: `-0.0060 [-0.0101, -0.0024]`), **on the 50-volume frozen blind cohort `Tri` and `TriRand` are indistinguishable across all 4 models** (`+0.0000` to `+0.0015` on `ALL-8`), and **`TriRand - GD` exhibits essentially the same interaction $\Delta$**. The effect stems from **pose-aligned k-space holdout + mid-band SNR weighting**, not interleaved shot grouping alone.
+4. **Cross-Domain `0.3T` M4Raw & Real Intra-Scan Motion (`n = 65`):**
+   * On real living-subject motion (`real_intra_scan_motion`, `n = 17`, target `inter_rep_ssim`), `Full-DC` fails (`Rho = -0.127 ~ -0.184`), dragging down `GD` (`Motion-VarNet`: `MedFail = 0.3204, Rho = +0.240`), whereas unaligned grouped holdout (`Shot+NoW`) maintains strong failure ranking (`0.1774, +0.797` on `Motion-VarNet`; `0.1756, +0.743` and `Tri = 0.1474, +0.814` on `MoCo-VarNet`). Note that the 1D pose estimator returned `0.0` shifts on all 17 real-motion scans (below the 4% gate on 4-coil `0.3T` non-1D motion), so `M4Raw` supports unaligned holdout consistency rather than 1D pose alignment.
+5. **Disjoint-Volume Split CRC (`500` random `15 norm + 30 calib` splits $\rightarrow$ `50 blind`):**
+   * On `blind_confirm ALL-8`, all frozen scorers achieve empirical mean joint failure $\le \alpha$ at both $\alpha=0.15$ and $\alpha=0.12$: e.g., at $\alpha=0.12$ on `MoCo-VarNet`, `Tri` achieves higher coverage (`54.4%`, `JointFail = 6.1%`, `CondFail = 11.1%`) than `GD` (`47.3%`, `JointFail = 5.2%`); on `Motion-VarNet`, `GD` achieves `71.7%` (`JointFail = 11.2%`) vs `Tri` `69.1%` (`10.0%`).
 
 ---
 
-## Framework Overview (`src/exp_r1_failure_ranking.py`)
+## Frozen Benchmark Summary (`15 calib_norm` standardization)
 
-1. **ACS-Anchored CG-SENSE In-Scan Shared Pose Estimation (`Shared-theta`):** Estimates per-shot 1D readout shifts once per scan using leave-shot-out CG-SENSE references and a low-frequency ACS zero-pose anchor (`estimate_shifts_tv_anchored` in `src/exp_plan_a_full.py`; note `img_tv_norm` is unused in the estimator). Because all shots' observations contribute to in-scan pose fitting, we explicitly validate non-reuse via a **readout-split ablation (`RO-split`)** that fits shifts strictly on even readout samples (`kx` even) and scores residuals strictly on odd readout samples (`kx` odd), plus a non-CG **FISTA-TV pose ablation (`FISTA-pose`)**.
-2. **Shot-Grouped Mid-Band SNR-Weighted Holdout Risk:** Holds out one acquisition shot at a time, aligns the deployed solver's native `k_pred` prediction via the shared shot shift, and weights held-out residuals by mid-band empirical coil-noise SNR (`w_mid`).
-3. **Volume-Clustered Conformal Risk Control (CRC):** Evaluates empirical risk-coverage curves (`AURC`, `Fail@70/80/90%`) and volume-clustered CRC over disjoint volume splits (`Loss_v(tau) = mean_r 1[SSIM_{v,r} < 0.75 and S_{v,r} <= tau]`). We report empirical Risk-Coverage and disjoint cross-validated CRC rather than claiming distribution-free conditional Learn-then-Test certification, which requires a larger dedicated external calibration cohort.
+### 1. 54-Volume Dev (`test_unseen`, `n=432`) & 50-Volume Blind Confirmation (`blind_confirm`, `n=400`)
 
----
+`FailAURC` ($\downarrow$, threshold `SSIM < 0.75`). Both `GD`, `Dual`, and `Tri` use unweighted equal-variance z-score averages fixed solely on `15` `calib_only` volumes.
 
-## Benchmark Results
+| Cohort & Subset | Model (`SSIM` / `BaseFail`) | `Grad` | `Full-DC` | `Shot` | **`GD`** | **`Dual`** | **`Tri`** | `TriRand` | `Tri - GD` [95% CI] |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `DEV ORIG-6` (`n=324`) | `Motion-VarNet` (`0.7885`/`28.7%`) | 0.0973 | 0.0979 | 0.0982 | 0.0843 | 0.0755 | **0.0737** | 0.0755 | **`-0.0107 [-0.0236, -0.0018]`** |
+| `DEV ORIG-6` (`n=324`) | `MoCo-VarNet` (`0.7823`/`32.1%`) | 0.1393 | 0.1919 | 0.1293 | 0.1363 | **0.1134** | 0.1164 | 0.1217 | **`-0.0200 [-0.0404, -0.0050]`** |
+| `DEV MIS-2` (`n=108`) | `Motion-VarNet` (`0.7713`/`31.5%`) | 0.1068 | 0.1346 | 0.1960 | **0.0899** | 0.1246 | 0.1085 | 0.1090 | **`+0.0186 [+0.0055, +0.0363]`** |
+| `DEV MIS-2` (`n=108`) | `MoCo-VarNet` (`0.7572`/`43.5%`) | **0.2180** | 0.3339 | 0.3130 | 0.2290 | 0.2418 | 0.2444 | 0.2524 | `+0.0154 [-0.0295, +0.0599]` |
+| `BLIND ORIG-6` (`n=300`) | `Motion-VarNet` (`0.7772`/`33.0%`) | 0.1303 | 0.1443 | 0.1357 | 0.0980 | 0.1031 | **0.0961** | 0.0962 | `-0.0019 [-0.0165, +0.0107]` |
+| `BLIND ORIG-6` (`n=300`) | `MoCo-VarNet` (`0.7702`/`39.0%`) | 0.1613 | 0.2224 | 0.1509 | 0.1461 | 0.1271 | **0.1221** | 0.1223 | **`-0.0240 [-0.0533, -0.0044]`** |
+| `BLIND MIS-2` (`n=100`) | `Motion-VarNet` (`0.7582`/`40.0%`) | 0.1836 | 0.1761 | 0.2266 | **0.1278** | 0.1756 | 0.1452 | 0.1405 | `+0.0174 [-0.0046, +0.0454]` |
+| `BLIND MIS-2` (`n=100`) | `MoCo-VarNet` (`0.7425`/`48.0%`) | 0.2372 | 0.2529 | 0.2692 | **0.1987** | 0.2245 | 0.2018 | 0.1977 | `+0.0031 [-0.0316, +0.0307]` |
+| `BLIND ALL-8` (`n=400`) | `Motion-VarNet` (`0.7724`/`34.8%`) | 0.1426 | 0.1523 | 0.1551 | **0.1052** | 0.1191 | 0.1066 | 0.1059 | `+0.0015 [-0.0122, +0.0149]` |
+| `BLIND ALL-8` (`n=400`) | `MoCo-VarNet` (`0.7633`/`41.2%`) | 0.1780 | 0.2325 | 0.1763 | 0.1580 | 0.1486 | 0.1403 | **0.1388** | `-0.0177 [-0.0467, +0.0013]` |
+| `BLIND ALL-8` (`n=400`) | `Official VarNet` (`0.7640`/`38.5%`) | 0.1617 | 0.2145 | 0.1770 | 0.1298 | 0.1369 | **0.1277** | **0.1277** | `-0.0021 [-0.0176, +0.0117]` |
+| `BLIND ALL-8` (`n=400`) | `MoCo-MoDL` (`0.7053`/`63.7%`) | 0.3710 | 0.4862 | 0.4051 | 0.3819 | **0.3644** | 0.3699 | 0.3707 | `-0.0120 [-0.0369, +0.0079]` |
 
-### 1. FastMRI Multi-Coil Knee — Fixed `MoCo-VarNet` (`35` test volumes, `src/exp_r1_failure_ranking.py`)
+### 2. Regime Interaction $\Delta = (\text{AURC}_{\text{MIS-2}} - \text{AURC}_{\text{ORIG-6}})$ (10,000 Volume-Clustered Bootstraps)
 
-Evaluated on `35` held-out volumes (`CORPD_FBK`: 132, `CORPDFS_FBK`: 78 in the 6 original regimes; `gt_sense` is single-slice ESPIRiT coil-combined reference; `ROI` denotes bounding-box neighborhood `SSIM >= 32x32` on `fastMRI+`). Confidence intervals are 35-volume clustered paired Bootstraps (`1,000` resamples).
+| Cohort | Model | `Tri - GD` $\Delta$ [95% CI] | `TriRand - GD` $\Delta$ [95% CI] | `Dual - GD` $\Delta$ [95% CI] |
+|---|---|---:|---:|---:|
+| `DEV` (`54` vols) | `Motion-VarNet` | **`+0.0293 [+0.0129, +0.0510]`** | **`+0.0279 [+0.0119, +0.0495]`** | — |
+| `DEV` (`54` vols) | `MoCo-VarNet` | `+0.0353 [-0.0025, +0.0764]` | `+0.0380 [-0.0011, +0.0814]` | — |
+| `BLIND` (`50` vols) | `Motion-VarNet` | `+0.0193 [-0.0032, +0.0451]` | `+0.0145 [-0.0053, +0.0373]` | **`+0.0427 [+0.0152, +0.0749]`** |
+| `BLIND` (`50` vols) | `MoCo-VarNet` | **`+0.0271 [+0.0040, +0.0538]`** | **`+0.0228 [+0.0027, +0.0452]`** | **`+0.0449 [+0.0152, +0.0809]`** |
+| `BLIND` (`50` vols) | `Official VarNet` | `+0.0130 [-0.0113, +0.0395]` | `+0.0081 [-0.0165, +0.0355]` | **`+0.0406 [+0.0114, +0.0755]`** |
+| `BLIND` (`50` vols) | `MoCo-MoDL` | **`+0.0496 [+0.0128, +0.0832]`** | **`+0.0473 [+0.0108, +0.0805]`** | **`+0.0511 [+0.0141, +0.0841]`** |
 
-#### Original 6 Simulated Regimes (`n = 210`, mean `SSIM = 0.7921`, `ROI_SSIM = 0.8100`, base failure `< 0.75`: `29.5%`)
+### 3. `M4Raw` `0.3T` Cross-Domain & Real Intra-Scan Motion (Scan-ID-Grouped LOO Z-Score)
 
-| Risk Scorer | Fail-AURC ↓ | Loss-AURC ↓ | Fail@70% ↓ | SSIM@70% ↑ | ROI@70% ↑ | Pool $\rho$ ↑ | Mean Regime $\rho$ ↑ | $\Delta$ Fail-AURC vs Ours (95% CI) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Ours (`Shared-theta + MidBand`)** | **0.0914** | **0.1590** | **12.2%** | **0.8270** | **0.8463** | **+0.711** | **+0.689** | — |
-| `Ours (FISTA-pose)` | 0.0907 | 0.1613 | 12.9% | 0.8252 | 0.8412 | +0.666 | +0.640 | `+0.0007 [-0.0102, +0.0119]` |
-| `Ours (RO-split pose)` | 0.0948 | 0.1594 | 12.9% | 0.8263 | 0.8429 | +0.700 | +0.674 | `-0.0035 [-0.0078, -0.0003]` |
-| `Random + Shared-theta + MidBand` | 0.0984 | 0.1627 | 12.2% | 0.8255 | 0.8448 | +0.659 | +0.638 | **`-0.0070 [-0.0158, -0.0002]`** |
-| `Shot + Shared-theta (NoW)` | 0.1163 | 0.1644 | 17.0% | 0.8183 | 0.8410 | +0.600 | +0.561 | **`-0.0249 [-0.0412, -0.0120]`** |
-| `Unaligned-Shot` | 0.1239 | 0.1682 | 21.1% | 0.8085 | 0.8365 | +0.497 | +0.415 | **`-0.0326 [-0.0610, -0.0086]`** |
-| `Random-Holdout (Raw)` | 0.1259 | 0.1693 | 18.4% | 0.8130 | 0.8343 | +0.499 | +0.431 | **`-0.0346 [-0.0584, -0.0126]`** |
-| `Full-DC (Native)` | 0.1311 | 0.1683 | 17.0% | 0.8167 | 0.8338 | +0.535 | +0.552 | **`-0.0397 [-0.0817, -0.0074]`** |
-| `Shot-Median` (EventMC-inspired) | 0.1348 | — | 23.8% | 0.8028 | — | +0.493 | +0.369 | **`-0.0435 [-0.0747, -0.0164]`** |
-| `Pose-Aligned Full-DC` | 0.1574 | 0.1724 | 18.4% | 0.8164 | 0.8352 | +0.490 | +0.552 | **`-0.0660 [-0.1357, -0.0228]`** |
-| `Max-Est-Shift` (motion magnitude) | 0.2458 | 0.1986 | 26.5% | 0.7971 | 0.8128 | +0.098 | -0.095 | **`-0.1544 [-0.2901, -0.0806]`** |
-| `Noise-Sigma` | 0.3206 | — | 30.6% | 0.7932 | — | +0.033 | -0.121 | **`-0.2293 [-0.3402, -0.1261]`** |
-
-* **Threshold-free `Loss-AURC` (`1 - SSIM`)** yields the same ranking: `Ours` (`0.1590`) significantly beats `Random+Aligned+Mid` (`-0.0038 [-0.0058, -0.0019]`), `Shot+NoW` (`-0.0054 [-0.0099, -0.0020]`), `Unaligned-Shot` (`-0.0093`), `Full-DC` (`-0.0093 [-0.0177, -0.0009]`), `Rand-Raw` (`-0.0103`), and `Max-Est-Shift` (`-0.0396`).
-* **In-fold vs full-data consistency:** 3-shot leave-one-shot-out `SSIM` correlates tightly with 4-shot delivered `SSIM` (`Spearman = +0.935`, `Kendall tau = +0.800` for `MoCo-VarNet`; `+0.995` / `+0.946` for `Official VarNet`).
-* **Disjoint Volume-Clustered CRC (`200` random `17/18` volume splits):** At target joint failure $\alpha = 0.15$ ($\alpha = 0.12$), `Ours` achieves mean coverage `73.1%` (`62.1%`) with empirical joint failure `10.2%` (`6.6%`) and conditional accepted failure `13.7%` (`10.1%`).
-
-#### Per-Regime Breakdown & Mismatched Motion Stress Tests (`MoCo-VarNet`, `n = 35` each)
-
-| Regime | Base Fail | `Ours` Fail-AURC ($\rho$) | `Rand+Aln+Mid` ($\rho$) | `Shot+NoW` ($\rho$) | `Unaligned-Shot` ($\rho$) | `Full-DC` ($\rho$) |
-|---|---:|---:|---:|---:|---:|---:|
-| `static_clean` | 8.6% | **0.0157** (+0.691) | **0.0157** (+0.694) | 0.0218 (+0.561) | 0.0218 (+0.561) | 0.0172 (+0.698) |
-| `sparse_motion` | 31.4% | **0.1113** (+0.681) | 0.1316 (+0.589) | 0.1554 (+0.548) | 0.1502 (+0.471) | 0.1609 (+0.592) |
-| `segmented_motion` | 28.6% | **0.0612** (+0.752) | 0.0633 (+0.697) | 0.0801 (+0.727) | 0.1022 (+0.535) | 0.0951 (+0.539) |
-| `jitter_motion` | 42.9% | 0.1827 (**+0.670**) | 0.2059 (+0.534) | 0.2072 (+0.548) | 0.2341 (+0.108) | **0.1716** (+0.656) |
-| `severe_compound` | 45.7% | 0.2071 (**+0.645**) | **0.1993** (+0.636) | 0.2642 (+0.353) | 0.3144 (+0.255) | 0.3227 (+0.258) |
-| `block_seg_motion` | 20.0% | 0.0351 (**+0.694**) | **0.0323** (+0.680) | 0.0588 (+0.629) | 0.0662 (+0.557) | 0.0473 (+0.569) |
-| `mismatch_2d_rot` | 45.7% | **0.2095** (+0.456) | 0.2213 (+0.421) | 0.2366 (+0.316) | 0.2841 (+0.234) | 0.2626 (+0.510) |
-| `mismatch_acs_motion` | 34.3% | 0.1310 (+0.606) | **0.1197** (+0.622) | 0.1463 (+0.473) | 0.1687 (+0.396) | 0.1586 (+0.596) |
-
-* **Important nuance on `MISMATCH-2` (`n = 70`) and uncompensated `Official VarNet`:**
-  * On `MISMATCH-2` (`MoCo-VarNet`), `Ours` (`0.1839`) remains markedly better than `Pose-Aligned Full-DC` (`0.2842`), `Unaligned-Shot` (`0.2251`, significant `-0.0411 [-0.0856, -0.0099]`), `Full-DC` (`0.2288`), and `Max-Shift` (`0.3382`), but **does not outperform `Random+Aligned+Mid` (`0.1761`, diff `+0.0078 [-0.0101, +0.0282]`)**, indicating that when 2D rotation or ACS corruption violates the 1D shot model, the main drivers of ranking gain are **shared-pose alignment** and **mid-band SNR weighting**, whereas shot grouping adds significant extra value specifically under matched segmented/sparse 1D motion (`ORIGINAL-6`).
-  * On uncompensated **`Official VarNet`**, `Ours` (`0.1194` on `ORIGINAL-6`) beats `Full-DC` (`0.1563`), `Shot+NoW` (`0.1480`), and `Max-Shift` (`0.2453`), but ties `Random+Aligned+Mid` (`0.1166`) and **loses to `Full-DC` on `MISMATCH-2` (`0.1874` vs `0.1501`)**, because subtracting shared rigid shifts hides raw motion inconsistency when the solver itself lacks motion compensation.
+| Subset (`n_rows / unique_scans`) | Model | `Shot+NoW` MedFail ($\rho$) | `GD` (scan-LOO) MedFail ($\rho$) | `Dual` (scan-LOO) MedFail ($\rho$) | `Tri` (scan-LOO) MedFail ($\rho$) |
+|---|---|---:|---:|---:|---:|
+| `val_static_real_0.3T` (`24 / 12`) | `Motion-VarNet` | **0.2282 (+0.634)** | 0.3334 (+0.423) | 0.2376 (+0.610) | 0.2768 (+0.570) |
+| `val_static_real_0.3T` (`24 / 12`) | `MoCo-VarNet` | **0.2234 (+0.647)** | 0.2997 (+0.480) | 0.2860 (+0.501) | 0.2628 (+0.590) |
+| `val_brain_seg_motion` (`24 / 12`) | `Motion-VarNet` | 0.2254 (+0.661) | **0.1532 (+0.955)** | 0.1787 (+0.917) | 0.1567 (+0.950) |
+| `val_brain_seg_motion` (`24 / 12`) | `MoCo-VarNet` | 0.2243 (+0.717) | **0.1895 (+0.907)** | 0.1946 (+0.867) | 0.1935 (+0.889) |
+| `real_intra_scan_motion` (`17 / 17`) | `Motion-VarNet` | **0.1774 (+0.797)** | 0.3204 (+0.240) | 0.2176 (+0.748) | 0.2169 (+0.632) |
+| `real_intra_scan_motion` (`17 / 17`) | `MoCo-VarNet` | 0.1756 (+0.743) | 0.2364 (+0.475) | 0.2045 (+0.757) | **0.1474 (+0.814)** |
 
 ---
 
-### 2. Zero-Shot Cross-Anatomy (`0.3T` M4Raw Brain) & Real In-Vivo Motion (`src/exp_r1_m4raw.py`)
+## Limitations & Audit Notes
 
-Evaluated zero-shot with knee-trained `MoCo-VarNet` (`r1_m4raw_failure_ranking.csv`, `n = 65`):
-* `val_static_real_0.3T` (`n = 24`, 12 subjects $\times$ AXT1/AXT2): `rep01` input evaluated against **disjoint** `0.5 * (rep02 + rep03)` reference (eliminating self-measurement leakage).
-* `val_brain_seg_motion` (`n = 24`): simulated segmented brain motion (`etl = 3`).
-* `real_intra_scan_motion` (`n = 17`, T1 real living-subject motion): evaluated against `inter_rep_ssim` (`mean = 0.5600`, `median = 0.5753`). Because zero-shot 0.3T SSIM lies around `0.43–0.56`, we report threshold-free **`Loss-AURC`** and **median-split `MedFail-AURC`** alongside Spearman $\rho$.
-
-| Subset (`MoCo-VarNet`) | `Ours (w_mid)` LossAURC / MedFail / $\rho$ | `Shot+NoW` LossAURC / MedFail / $\rho$ | `Rand+Aln+Mid` LossAURC / MedFail / $\rho$ | `Rand-Raw` LossAURC / MedFail / $\rho$ | `Full-DC` LossAURC / MedFail / $\rho$ | `Noise-Sigma` LossAURC / MedFail / $\rho$ |
-|---|---:|---:|---:|---:|---:|---:|
-| `val_static_real_0.3T` (`n=24`) | 0.4955 / 0.3633 / +0.370 | **0.4489 / 0.2234 / +0.647** | 0.5175 / 0.4059 / +0.165 | **0.4456 / 0.2188 / +0.651** | 0.5283 / 0.5413 / +0.174 | 0.4736 / 0.2797 / +0.459 |
-| `val_brain_seg_motion` (`n=24`) | 0.3669 / 0.2638 / +0.625 | **0.3564 / 0.2243 / +0.717** | 0.3688 / 0.2560 / +0.583 | 0.3850 / 0.3152 / +0.350 | 0.4328 / 0.4784 / +0.036 | 0.3973 / 0.3147 / +0.048 |
-| `real_intra_scan_motion` (`n=17`) | 0.3862 / 0.1774 / +0.721 | **0.3853 / 0.1756 / +0.743** | 0.3889 / 0.2848 / +0.652 | 0.3900 / 0.2882 / +0.701 | 0.4201 / 0.4745 / -0.127 | 0.4181 / 0.4794 / -0.125 |
-
-* **Real in-vivo motion (`n = 17`):** Shot-grouped holdout (`Shot+NoW` / `Ours`) cuts `MedFail-AURC` from `0.4745` (`Full-DC`, $\rho = -0.127$) and `0.2882` (`Rand-Raw`) down to **`0.1756–0.1774`** ($\rho = +0.721\text{ to }+0.743$; `Shot+NoW` vs `Full-DC` Loss-AURC diff `-0.0349 [-0.0586, -0.0027]`).
-* **Negative cross-field transfer findings:** On 4-coil `0.3T` M4Raw (`195/256` PE support, much lower SNR than `3T` knee), the knee-tuned hard spatial window in `midband_snr_weight` degrades `Ours` relative to unweighted `Shot+NoW` (`val_static_real_0.3T`: `+0.370` vs `+0.647`; `val_brain_seg_motion`: `+0.625` vs `+0.717`), and the conservative `n_coils <= 6` shift gate (`min_req = 0.040`) does not trigger on `real_intra_scan_motion` (`0/17` shifts detected).
-
----
-
-## Positioning & Related Work
-
-* **EventMC** (Jiang et al., arXiv `2611.01902`, 2026) uses sub-window holdout prediction and robust z-scores for intra-scan motion detection/reconstruction; our `Pose-Aligned Full-DC` and `Shot-Median` baselines are inspired by its full-DC and per-shot ideas, whereas SCOPE-MRI targets **post-reconstruction failure ranking and risk-controlled abstention** via shared-pose alignment and mid-band weighting.
-* **Haselbeck et al.** (arXiv `2612.13957`, 2026) hold out 5% k-space to benchmark heterogeneous solvers on static acquisitions; **Osei et al.** (MRI, 2026) and **Yu, Fessler, Jiang** (IEEE TMI, 2026) use random k-space splits for single-solver tuning/assessment; **Ward** (arXiv `0803.1845`, 2009) analyzes cross-validated measurement selection under random splits. SCOPE-MRI isolates when structured shot grouping, shared pose alignment, and mid-band SNR weighting improve case-level failure ranking under motion.
-* **Conformal Risk Control** (Angelopoulos et al., ICLR 2024) provides the finite-sample unconditional risk bound used in our volume-clustered CRC evaluation (distinct from Selective Conformal Risk Control / SCRC in Xu et al., arXiv `2512.12844`, 2025, which we do not use).
-
----
-
-## Limitations
-
-1. **Simulated knee motion & fixed test split:** All `35` knee test volumes use retrospective simulated motion (`1D` readout shifts in `ORIGINAL-6`; `2D` + rotation / ACS shifts in `MISMATCH-2`), and the `35` volume IDs were fixed from the original `splits_mc.json` split (`100` multi-coil fastMRI+ volumes total).
-2. **Scope of applicability:** The shared-pose holdout score targets **motion-compensated solvers (`MoCo-VarNet`)**; for uncompensated solvers (`Official VarNet`), pose alignment partially masks raw motion inconsistencies under mismatched motion.
-3. **Field-strength / coil-count sensitivity:** `midband_snr_weight` and the `n_coils <= 6` shift threshold (`min_req = 0.040`) were chosen for `3T` multi-coil knee MRI and are sub-optimal zero-shot on `0.3T` 4-coil `M4Raw`.
-4. **Statistical guarantee scope:** Our CRC evaluation controls **unconditional joint failure risk** ($\mathbb{E}[\mathbf{1}\{\text{fail} \land \text{accept}\}] \le \alpha$) over disjoint `17/18` volume splits rather than providing a high-probability finite-sample conditional LTT guarantee (which requires a larger held-out calibration cohort).
+1. **Non-replication of shot grouping on blind confirmation:** `Tri` vs `TriRand` showed no advantage on `blind_confirm` (`+0.0000` to `+0.0015`), and `TriRand - GD` yields the same interaction pattern; the mechanism is pose-aligned k-space holdout rather than interleaved shot grouping per se.
+2. **Confounding across broad `ORIG-6` vs `MISMATCH-2` buckets:** The pooled interaction mixes acceleration (`4x` vs `6x`), additive noise, ETL (`1` vs `3`), and motion severity; `src/exp_controlled_mechanism.py` isolates pure rotation, ACS corruption, and ETL under matched conditions.
+3. **Locally trained checkpoints & computational cost:** All 4 evaluated reconstructors were trained on `50` `probe_train` volumes (external full-train checkpoint support is included via `--nyu-ckpt` in `exp_controlled_mechanism.py`). Multi-fold holdout incurs ~`6.6×` runtime overhead on `Motion-VarNet` (`0.735s` vs `0.111s`) and `4×` on `MoCo-VarNet` (`1.605s` vs `0.401s`).
+4. **M4Raw constraints:** The 1D pose estimator returned `0.0` shifts across all `17` real-motion scans, `inter_rep_ssim` measures physical scan-to-scan consistency rather than radiologist diagnostic grading, and zero-shot `3T`-to-`0.3T` `Motion-VarNet` reconstructions exhibit a corner artifact.
+5. **Split CRC scope:** CRC bounds unconditional joint failure risk $\mathbb{P}(\text{accept} \land \text{SSIM}<0.75) \le \alpha$, not conditional accepted failure rate, and can exceed $\alpha$ on high-failure solvers (`MoCo-MoDL`, `59.3%–63.7%` base fail) under `n=30` calibration slack.
 
 ---
 
@@ -124,35 +88,39 @@ Evaluated zero-shot with knee-trained `MoCo-VarNet` (`r1_m4raw_failure_ranking.c
 
 ```text
 src/
-├── unit_tests_math.py          # Mathematical unit verification of 4 failure modes
-├── exp_plan_a_core.py          # GPU ESPIRiT, Roemer combination, FISTA-TV, CG-SENSE, fastMRI+ ROI eval
-├── exp_plan_a_full.py          # ACS-anchored CG-SENSE shared-theta shift estimator & knee simulation
-├── train_varnet_mc.py          # Local fastMRI VarNet training (8 cascades, 320x320 crop loss)
-├── exp_r1_failure_ranking.py   # Primary R1 knee benchmark (ORIGINAL-6 + MISMATCH-2 + C003/C009/C013/C014/CRC)
-├── exp_r1_m4raw.py             # R1 zero-shot 0.3T M4Raw & real intra-scan motion evaluation
-├── make_r1_calib_split.py      # Helper to split additional unused .h5 volumes for disjoint calibration
-├── exp_scope_final.py          # Legacy 8-candidate selection benchmark (retained for provenance)
-└── exp_scope_knee_9cand.py     # Legacy 10-candidate selection benchmark showing single-solver dominance
+├── unit_tests_math.py             # Mathematical unit checks (leakage, blur bias, pose absorption, SVD bound)
+├── exp_plan_a_core.py             # GPU ESPIRiT, Roemer combination, FISTA-TV, CG-SENSE, fastMRI+ ROI eval
+├── exp_plan_a_full.py             # ACS-anchored CG-SENSE pose estimator & knee simulation
+├── train_varnet_mc.py             # Local fastMRI VarNet training (8 cascades)
+├── train_varnet_motion.py         # End-to-end Motion-Augmented VarNet (inference-time pose-free)
+├── make_r1_calib_split.py         # Zero-overlap split generator (calib_only/test_unseen & --blind-only)
+├── exp_r1_failure_ranking.py      # Main multi-model knee benchmark (ORIG-6 + MISMATCH-2 + ablations)
+├── exp_r1_m4raw.py                # 0.3T M4Raw cross-anatomy & real intra-scan motion benchmark
+├── exp_controlled_mechanism.py    # Controlled single-factor sweeps (rotation, ACS motion, ETL) + optional --nyu-ckpt
+├── audit_paper_results.py         # Pure-stdlib frozen evaluation (15/30/54/50 splits, 10k boot, 500 CRC, case export)
+└── export_paper_cases.py          # Reproducible 2x4 qualitative case panels (.png + .npz)
 ```
 
 ```bash
-# 1. Run mathematical mechanism unit tests
-PYTHONPATH=src python src/unit_tests_math.py
+# 1. Run mathematical unit checks
+PYTHONPATH=src python3 src/unit_tests_math.py
 
-# 2. Run primary R1 failure-ranking benchmark on fastMRI Knee
-PYTHONPATH=src python src/exp_r1_failure_ranking.py \
-  --splits data/splits_mc.json \
-  --eval-splits test \
-  --out-csv outputs/r1_knee_failure_ranking.csv
+# 2. Run frozen paper audit on existing CSVs (pure Python 3 stdlib, zero GPU)
+python3 src/audit_paper_results.py \
+  --knee-csv outputs/r1_knee_clean_99.csv \
+  --m4raw-csv outputs/r1_m4raw_clean.csv \
+  --blind-csv outputs/r1_knee_p2_blind.csv
 
-# 3. Run R1 cross-domain & real intra-scan motion benchmark on 0.3T M4Raw
-PYTHONPATH=src python src/exp_r1_m4raw.py \
+# 3. Run controlled single-factor mechanism sweeps on 50 blind volumes (GPU)
+PYTHONPATH=src $PY src/exp_controlled_mechanism.py \
+  --splits data/splits_p2_blind.json \
+  --eval-split blind_confirm \
+  --calib-csv outputs/r1_knee_clean_99.csv \
+  --out-csv outputs/controlled_mechanism_blind50.csv
+
+# 4. Export qualitative case panels (GPU/CPU)
+PYTHONPATH=src $PY src/export_paper_cases.py \
+  --splits data/splits_r1_clean.json \
   --m4raw-dir /scratch1/zechuanl/m4raw \
-  --out-csv outputs/r1_m4raw_failure_ranking.csv
+  --out-dir outputs/paper_cases
 ```
-
----
-
-## Acknowledgements
-
-Built using public MRI datasets and open-source components including [fastMRI](https://github.com/facebookresearch/fastMRI), [fastMRI+](https://github.com/microsoft/fastmri-plus), and [M4Raw](https://huggingface.co/datasets/mylyu/M4Raw_brain).

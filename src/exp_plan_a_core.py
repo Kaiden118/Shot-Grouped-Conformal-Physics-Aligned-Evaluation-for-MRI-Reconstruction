@@ -344,15 +344,20 @@ def eval_lesion_rois(pred_320: np.ndarray, gt_320: np.ndarray, bboxes: List[Tupl
 
 
 def pick_lesion_slice_and_boxes(df_f: pd.DataFrame, n_s: int) -> Tuple[int, List[Tuple[int, int, int, int]]]:
-    mid_lo, mid_hi = n_s // 5, 4 * n_s // 5
     if df_f.empty:
         return n_s // 2, []
-    df_mid = df_f[(df_f["slice"] >= mid_lo) & (df_f["slice"] <= mid_hi)]
-    use_df = df_mid if not df_mid.empty else df_f
-    s_idx = int(use_df.iloc[0]["slice"])
-    rows = df_f[df_f["slice"] == s_idx]
-    w_col = "width" if "width" in rows.columns else "w"
-    h_col = "height" if "height" in rows.columns else "h"
+    w_col = "width" if "width" in df_f.columns else "w"
+    h_col = "height" if "height" in df_f.columns else "h"
+    df_valid = df_f.dropna(subset=["slice"])
+    if df_valid.empty:
+        return n_s // 2, []
+    df_boxed = df_valid.dropna(subset=["x", "y", w_col, h_col])
+    cand_df = df_boxed if not df_boxed.empty else df_valid
+    mid_lo, mid_hi = n_s // 5, 4 * n_s // 5
+    df_mid = cand_df[(cand_df["slice"] >= mid_lo) & (cand_df["slice"] <= mid_hi)]
+    use_df = df_mid if not df_mid.empty else cand_df
+    s_idx = max(0, min(n_s - 1, int(round(float(use_df.iloc[0]["slice"])))))
+    rows = df_boxed[df_boxed["slice"] == s_idx]
     boxes = [(int(round(r["x"])), int(round(r["y"])), int(round(r[w_col])), int(round(r[h_col]))) for _, r in rows.iterrows()]
     return s_idx, boxes
 
